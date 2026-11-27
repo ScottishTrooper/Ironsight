@@ -88,4 +88,93 @@ randomisation, measured on the real-lab domains.
 git clone https://github.com/ScottishTrooper/Ironsight.git
 cd Ironsight
 pip install -e ".[dev]"
-pytest -q            # 51 tests; CPU only, no
+pytest -q            # 51 tests; CPU only, no dataset required
+```
+
+### Train and evaluate
+
+```bash
+# 1. Download SPEED+ (2023 version with lab labels; resumable, ~17 GB)
+python scripts/fetch_speedplus.py --dest /data/speedplusv2.zip
+# 2. Halve resolution straight from the zip (labels stay valid; the camera matrix is rescaled)
+python scripts/downscale_speedplus.py --src /data/speedplusv2.zip --dst /data/sp_half --factor 0.5
+
+# 3. Train on synthetic only
+python -m ironsight.train --root /data/sp_half --out runs/r34 --backbone resnet34 --epochs 20 --batch 32
+
+# 4. Evaluate on real lab images
+python -m ironsight.evaluate --root /data/sp_half --ckpt runs/r34/best.pt --domain lightbox --split test
+python -m ironsight.evaluate --root /data/sp_half --ckpt runs/r34/best.pt --domain sunlamp  --split test
+
+# 5. Export for CPU or browser
+python -m ironsight.export --ckpt runs/r34/best.pt --out runs/r34/ironsight.onnx --int8
+```
+
+**On Kaggle:** open [`notebooks/kaggle_train.ipynb`](notebooks/kaggle_train.ipynb). It downloads the dataset itself, then runs setup, a
+keypoint-overlay sanity check on all three domains, the baseline, the ablation, the evaluation and the export.
+
+---
+
+## Validation discipline
+
+- **No test leakage:** checkpoints are selected on **synthetic validation only**. Lab-domain scores are logged for monitoring and never used for model selection.
+- **Failures count:** a failed pose solve scores a π penalty, so a model can't look good by quietly skipping hard images.
+- **Tested maths, not just tested code:**
+  - quaternion/DCM round-trips and sign ambiguity
+  - exact PnP recovery, including with lens distortion and gross outliers
+  - metric values on hand-computed cases
+  - sub-pixel heatmap decoding and crop-affine round-trips
+  - dataset target correctness and downscaling consistency
+  - an **oracle-network test** that isolates the inference glue from model quality
+  - a training smoke run and ONNX/PyTorch numerical parity
+- **CI** runs the full suite on every push.
+
+---
+
+## Repository layout
+
+```
+ironsight/
+├── src/ironsight/
+│   ├── geometry.py     # quaternions, projection, robust PnP
+│   ├── metrics.py      # SPEC2021 score
+│   ├── keypoints.py    # Tango 3D keypoint model
+│   ├── data.py         # SPEED+ loader, crops, targets
+│   ├── augment.py      # domain randomisation
+│   ├── heatmaps.py     # Gaussian encode / sub-pixel decode
+│   ├── model.py        # ResNet + deconv heatmap network, loss
+│   ├── infer.py        # coarse-to-fine pose estimator
+│   ├── train.py        # training CLI
+│   ├── evaluate.py     # evaluation CLI
+│   └── export.py       # ONNX / INT8 export
+├── scripts/            # dataset download, downscaling, synthetic test-data generator
+├── notebooks/          # Kaggle training notebook
+├── tests/              # 51 unit and integration tests
+└── .github/workflows/  # CI
+```
+
+---
+
+## Roadmap
+
+- [x] **v0.1** Keypoint pipeline, domain randomisation, SPEC2021 evaluation, ONNX export, test suite, CI
+- [ ] **v0.2** Augmentation ablation and backbone comparison; publish results
+- [ ] **v0.3** Online domain refinement: test-time adaptation of normalisation layers on unlabelled lab images
+- [ ] **v0.4** Pose *tracking* on SHIRT rendezvous trajectories, with an unscented Kalman filter and relative-orbit dynamics, using heatmap confidence as measurement noise
+- [ ] **v0.5** Mission-supervisor agent: tool-using go/hold/abort decisions with an evaluation set
+- [ ] **v0.6** In-browser demo: INT8 ONNX with ONNX Runtime Web, image upload with a 3D wireframe overlay, and an approach replay
+
+---
+
+## Data, licences and credits
+
+- **Code:** MIT (see [`LICENSE`](LICENSE)).
+- **SPEED+:** Park, Märtens, Lecuyer, Izzo & D'Amico, *SPEED+: Next-Generation Dataset for Spacecraft Pose Estimation across Domain Gap* (2022). Licensed **CC BY-NC-SA 4.0** and **not redistributed here**.
+- **Tango keypoints:** from SLAB's [SPNv2](https://github.com/tpark94/spnv2) repository (MIT).
+- **Heatmap baseline:** Xiao, Wu & Wei, *Simple Baselines for Human Pose Estimation and Tracking* (ECCV 2018).
+
+<div align="center">
+
+Built by **Petrichor Greengrass**
+
+</div>
